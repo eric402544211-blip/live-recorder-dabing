@@ -1,0 +1,86 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>直播录制台</title>
+<style>
+:root{color-scheme:dark;--bg:#101110;--card:#191b19;--line:#363935;--dim:#b2b5ab;--yellow:#ffd12d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f5f4ec;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}main{max-width:1050px;margin:auto;padding:48px 5vw}header,.title,.field,.actions,.slab{display:flex;align-items:center;gap:14px}header{justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:24px}h1{margin:0;font-size:clamp(30px,4vw,46px);letter-spacing:-2px}.mark{width:43px;height:43px;border:3px solid var(--yellow);border-radius:14px;display:grid;place-items:center}.mark:after{content:'';width:17px;height:17px;background:var(--yellow);border-radius:50%}button,input{font:inherit}button{border:1px solid var(--line);border-radius:9px;background:#272a25;color:white;padding:11px 17px;cursor:pointer;font-weight:600}button:hover{filter:brightness(1.13)}button:disabled{opacity:.44;cursor:default}.main{background:var(--yellow);border-color:var(--yellow);color:#151510}section{margin-top:24px}h2,label{font-size:15px;margin:0;font-weight:650}input{min-width:0;flex:1;padding:14px 16px;border:1px solid var(--line);border-radius:9px;background:#101210;color:white}.panel{background:var(--card);border:1px solid var(--line);padding:24px;border-radius:14px}.field{margin-top:12px}.field button{white-space:nowrap}.actions{margin-top:19px;flex-wrap:wrap}.hint,small{color:var(--dim);line-height:1.65}.hint{margin:12px 0 0;font-size:13px}.timer{font:600 24px ui-monospace,monospace;letter-spacing:1px;margin-left:auto}.slab{justify-content:space-between}.status{color:var(--yellow);font-size:13px}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.metric{padding:18px 20px;background:var(--card);border:1px solid var(--line);border-radius:12px}.metric strong{display:block;font:600 29px ui-monospace,monospace;margin-top:8px}.log{min-height:146px}.empty{color:var(--dim);margin:40px auto;text-align:center;font-size:14px}ul{padding:0;margin:15px 0 0;list-style:none}li{border-top:1px solid var(--line);padding:9px 0;overflow-wrap:anywhere}time{font:13px ui-monospace,monospace;color:var(--yellow);margin-right:12px}li b{margin-right:8px}.error{color:#ffab96}footer{color:var(--dim);font-size:12px;margin-top:16px;overflow-wrap:anywhere}@media(max-width:600px){main{padding:24px 15px}.panel{padding:16px}.metric{padding:12px}.field{gap:6px}button{padding:10px}.timer{font-size:18px}}
+</style>
+<main><header><div class="title"><span class="mark"></span><h1>直播录制台</h1></div><button id="folder">打开录制目录 ↗</button></header>
+<section class="panel"><label for="url">直播间链接</label><div class="field"><input id="url" placeholder="粘贴抖音或快手直播间分享链接"><button id="openRoom">打开直播间 ↗</button></div><p class="hint">打开直播间并开启播放器声音，回到这里开始录制。共享时选直播间标签页，勾选「同时分享标签页音频」。</p>
+<div class="actions"><button id="record" class="main" disabled>● 开始录制</button><span class="status" id="status">等待直播间</span><span class="timer" id="clock">00:00:00</span></div><p id="message" class="hint" role="status"></p></section>
+<section class="metrics"><div class="metric"><small>在线人数</small><strong id="online">—</strong></div><div class="metric"><small>点赞</small><strong id="likes">—</strong></div><div class="metric"><small>累计观看</small><strong id="views">—</strong></div></section>
+<p class="hint">指标约每 5 秒保存一次，横线表示尚未读到该项。</p>
+<details style="margin-top:10px;color:var(--dim);font-size:13px"><summary style="cursor:pointer">手动指定网页上的采集位置</summary><p>若页面有数据但没有读到，可在录制前选择一项，再去直播页点对应的数字或弹幕。刷新直播页后需重新指定。</p><div id="picks"><button data-f="online">在线人数</button> <button data-f="likes">点赞</button> <button data-f="views">累计观看</button> <button data-f="chat">弹幕</button></div></details>
+<section class="panel log"><div class="slab"><h2>弹幕时间线</h2><small id="count">0 条</small></div><ul id="list"></ul><p class="empty" id="empty">录制时，新弹幕将在这里按录像时间出现</p></section><footer id="path"></footer></main>
+<script>
+const $=s=>document.getElementById(s);
+let handle='', rec=null, stream=null, started=0, busy=false, writing=Promise.resolve(), seq=0, saved=false, error='', backendActive=false;
+async function api(path,data={},headers={}) {
+  const response=await fetch(path,{method:'POST',headers:{'X-Studio':'__KEY__',...headers},body:data instanceof Blob?data:JSON.stringify(data)});
+  const result=await response.json();
+  if(!response.ok) throw Error(result.error || '本地服务没有响应');
+  return result;
+}
+function msg(s,bad=false){$('message').textContent=s;$('message').className=bad?'hint error':'hint'}
+function buttons(){ $('openRoom').disabled=busy||!!rec||backendActive;$('record').disabled=busy||!handle||(backendActive&&!rec);$('record').textContent=rec?'■ 停止并保存':'● 开始录制'}
+function clock(s){return [Math.floor(s/3600),Math.floor(s/60)%60,Math.floor(s)%60].map(n=>String(n).padStart(2,'0')).join(':')}
+$('folder').onclick=()=>api('/folder').catch(e=>msg(e.message,true));
+$('openRoom').onclick=async()=>{
+  busy=true;buttons();msg('');
+  try{const r=await api('/room',{url:$('url').value});handle=r.handle;$('status').textContent=r.platform+' · 已打开';msg('请确认直播正在播放，再点击开始录制。')}
+  catch(e){msg(e.message,true)}finally{busy=false;buttons()}
+};
+$('picks').onclick=async e=>{
+  if(!e.target.dataset.f)return;
+  try{await api('/pick',{field:e.target.dataset.f});msg('在直播页点选后，回到录制台即可。')}catch(e){msg(e.message,true)}
+};
+function stop(){if(rec && rec.state!=='inactive'){busy=true;buttons();rec.stop()}}
+async function append(blob,index){
+  for(let n=0;;n++){
+    try{return await api('/chunk',blob,{'X-Seq':String(index)})}
+    catch(e){if(n>=2)throw e;await new Promise(r=>setTimeout(r,300))}
+  }
+}
+$('record').onclick=async()=>{
+  if(rec){stop();return}
+  busy=true;buttons();
+  try {
+    stream=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:'browser',frameRate:30},audio:true,selfBrowserSurface:'exclude',surfaceSwitching:'exclude',systemAudio:'exclude'});
+    const track=stream.getVideoTracks()[0];
+    if(track.getCaptureHandle()?.handle!==handle)throw Error('请选择刚打开的直播间标签页。若页面仍在加载，请稍后重试。');
+    if(!stream.getAudioTracks().length)throw Error('没有收到标签页音频，请重新选择标签页并勾选分享音频。');
+    const mime=['video/mp4;codecs=avc1,mp4a.40.2','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+    const r=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000,videoKeyFrameIntervalDuration:2000});
+    seq=0;error='';saved=false;started=Date.now();writing=Promise.resolve();
+    // Start the media clock before waiting for any network or disk I/O.
+    let ready=api('/start',{handle,start:started,ext:mime.includes('mp4')?'mp4':'webm'});
+    r.ondataavailable=e=>{if(e.data.size){const i=seq++;writing=writing.then(async()=>{await ready;if(!error)await append(e.data,i)}).catch(err=>{error=err.message;stop()})}};
+    r.onerror=e=>{error=e.error?.message||'浏览器录制失败';stop()};
+    r.onstop=async()=>{
+      busy=true;buttons();stream?.getTracks().forEach(t=>t.stop());
+      await writing;
+      try{await ready;const result=await api('/stop');$('path').textContent=result.folder;saved=true;$('status').textContent=error?'录制中断':'已保存';msg(error?'写入中断，已保留收到的片段。'+error:'录像、弹幕和数据已存入本场目录。',!!error)}
+      catch(e){msg(e.message,true)}
+      rec=null;stream=null;started=0;busy=false;backendActive=false;buttons()
+    };
+    rec=r;r.start(1000);track.onended=stop;
+    await ready;$('status').textContent='● 正在录制';msg('');
+  } catch(e) {
+    msg(e.name==='NotAllowedError'?'共享未开始。请允许 Chrome 共享直播标签页后重试。':e.message,true);
+    if(rec?.state==='recording')stop();else{stream?.getTracks().forEach(t=>t.stop());stream=null;rec=null;started=0}
+  } finally {busy=false;buttons()}
+};
+async function refresh(){
+  try{
+    const d=await api('/status');backendActive=d.active;handle=d.handle;
+    if(!saved&&!rec&&!busy)$('status').textContent=d.active?'其他页面正在录制':d.platform?d.platform+' · 已打开':'等待直播间';
+    if(d.active){
+      for(const id of ['online','likes','views'])$(id).textContent=d.stats[id]||'—';
+      $('count').textContent=d.count+' 条';$('empty').hidden=!!d.count;
+      $('list').replaceChildren(...d.latest.map(v=>{const li=document.createElement('li'),t=document.createElement('time'),b=document.createElement('b');t.textContent=clock(v.video_seconds);b.textContent=v.author;li.append(t,b,document.createTextNode(v.text));return li}));
+      if(rec&&!error)msg(d.warning,!!d.warning)
+    }
+    $('path').textContent=d.folder;buttons()
+  }catch(e){msg('无法连接本地录制服务，请重新打开应用。',true)}
+  setTimeout(refresh,1200)
+}
+window.onbeforeunload=e=>{if(rec){e.preventDefault();e.returnValue=''}};
+setInterval(()=>{if(started)$('clock').textContent=clock((Date.now()-started)/1000)},250);refresh();
+</script></html>
